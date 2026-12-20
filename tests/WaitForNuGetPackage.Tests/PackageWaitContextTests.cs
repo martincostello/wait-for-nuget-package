@@ -89,6 +89,37 @@ public static class PackageWaitContextTests
         console.Output.ShouldContain(missingFile);
     }
 
+    [Fact]
+    public static async Task MarkPublished_Only_Removes_The_Specified_Version_Of_A_Package()
+    {
+        // Arrange
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        using var console = new TestConsole();
+
+        var settings = new WaitCommandSettings() { Packages = ["Package.Id@1.0.0", "Package.Id@2.0.0"] };
+        var context = new PackageWaitContext(console, settings);
+
+        (await context.DiscoverPackagesAsync(cancellationToken)).ShouldBeTrue();
+
+        var first = context.DesiredPackages.Single((p) => p.Version is "1.0.0");
+        var second = context.DesiredPackages.Single((p) => p.Version is "2.0.0");
+
+        // Act
+        context.MarkPublished(first, first.Version);
+
+        // Assert
+        context.AllPublished.ShouldBeFalse();
+        context.ObservedPackages.ShouldBe([("Package.Id", "1.0.0")]);
+
+        // Act
+        context.MarkPublished(second, second.Version);
+
+        // Assert
+        context.AllPublished.ShouldBeTrue();
+        context.ObservedPackages.ShouldBe([("Package.Id", "1.0.0"), ("Package.Id", "2.0.0")]);
+    }
+
     private static TestConsole WithWideProfile(this TestConsole console)
     {
         console.Profile.Width = 400;

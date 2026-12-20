@@ -24,7 +24,7 @@ internal static class ServiceCollectionExtensions
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<NuGetRepository>();
         services.AddSingleton<PackageWaitContext>();
-        services.AddSingleton<ICursor, InMemoryCursor>();
+        services.AddSingleton<CatalogWatcher>();
 
         services.AddHttpClient()
                 .ConfigureHttpClientDefaults((builder) =>
@@ -36,39 +36,6 @@ internal static class ServiceCollectionExtensions
         services.AddHttpClient<ISimpleHttpClient, SimpleHttpClient>();
 
         services.AddTransient<ICatalogClient, CatalogClient>();
-        services.AddTransient<ICatalogLeafProcessor, CatalogLeafProcessor>();
-        services.AddTransient<CatalogProcessor>();
-        services.AddTransient<CatalogProcessorSettings>();
-
-        services.AddSingleton((provider) =>
-        {
-            var timeProvider = provider.GetRequiredService<TimeProvider>();
-            var utcNow = timeProvider.GetUtcNow();
-
-            var waitSettings = provider.GetRequiredService<WaitCommandSettings>();
-
-            var processorSettings = new CatalogProcessorSettings()
-            {
-                DefaultMinCommitTimestamp = utcNow.Add(-(waitSettings.Since ?? TimeSpan.Zero)),
-                ExcludeRedundantLeaves = false,
-            };
-
-            if (waitSettings.ServiceIndexUrl is { } serviceIndexUrl)
-            {
-                processorSettings.ServiceIndexUrl = serviceIndexUrl;
-            }
-            else
-            {
-                waitSettings.ServiceIndexUrl = processorSettings.ServiceIndexUrl;
-            }
-
-            if (waitSettings.Timeout is { } timeout)
-            {
-                processorSettings.MaxCommitTimestamp = utcNow.Add(timeout);
-            }
-
-            return processorSettings;
-        });
 
         services.AddLogging((builder) =>
         {

@@ -20,11 +20,11 @@ This file provides guidance to coding agents when working with code in this repo
 - CLI flow is:
   - `Program.cs` sets up Windows Terminal progress integration, wires Ctrl+C cancellation, and delegates to `Waiter.RunAsync(...)`.
   - `Waiter.cs` builds a `Spectre.Console.Cli` `CommandApp<WaitCommand>`, configures examples/help, and bridges Spectre DI to `Microsoft.Extensions.DependencyInjection` via `TypeRegistrar` and `TypeResolver`.
-  - `ServiceCollectionExtensions.cs` is the composition root. It registers the console, cancellation token source, `TimeProvider`, `NuGetRepository`, `PackageWaitContext`, the in-memory NuGet catalog cursor, HTTP clients, logging, and `CatalogProcessorSettings`.
+  - `ServiceCollectionExtensions.cs` is the composition root. It registers the console, cancellation token source, `TimeProvider`, `NuGetRepository`, `PackageWaitContext`, `CatalogWatcher`, HTTP clients, the NuGet catalog client, and logging.
   - `WaitCommand.cs` owns CLI presentation: logo/version output, package table, spinner, timeout/cancellation handling, and final exit code.
 - Package waiting is intentionally two-phase:
   - `NuGetRepository.AllPackagesArePublishedAsync()` first checks the search API to short-circuit if packages are already searchable.
-  - If not, `CatalogProcessor` streams NuGet catalog leaves through `CatalogLeafProcessor`, which hands each item to `PackageWaitContext`.
+  - If not, `CatalogWatcher` polls the NuGet catalog index every 5 seconds and hands the items of any new catalog pages to `PackageWaitContext`. It deliberately does not use `CatalogProcessor` from `NuGet.Protocol.Catalog`, as that downloads a catalog leaf document for every item, whereas the page items already contain the package ID, version and commit timestamp needed for matching. It stops reading the catalog as soon as all requested packages have been observed.
   - After a package is observed in the catalog, `NuGetRepository.WaitForIndexAsync()` polls the search index every 10 seconds until the package is searchable, so success means "published and indexed", not just "seen in the catalog".
 - `PackageWaitContext` is the state holder for one command invocation. It parses requested packages, tracks pending vs. observed packages, prints catalog observations, and decides when all requested packages have been found.
 
@@ -32,7 +32,8 @@ This file provides guidance to coding agents when working with code in this repo
 
 - Package arguments use `PackageId` or `PackageId@Version`. Omitting `@Version` means "any version" via `DesiredNuGetPackage.AnyVersion = "*"`.
 - Matching is case-insensitive for package IDs and supports matching any version via `"*"`. `DesiredNuGetPackage` implements equality against both another desired package and `ICatalogLeafItem`, which is why matching logic stays compact.
-- The NuGet catalog cursor is intentionally in-memory only (`InMemoryCursor`). Each run starts from the `--since` window; there is no persisted cursor state across executions.
+- The NuGet catalog cursor is intentionally in-memory only (a local variable in `CatalogWatcher`). Each run starts from the `--since` window; there is no persisted cursor state across executions.
+- `NuGetRepository` creates a single `SourceRepository` per run and shares it (and its search resource) between the search checks and catalog URL discovery so that the service index is only fetched once. `--service-index` defaults to `NuGetRepository.DefaultServiceIndexUrl`.
 - Logging behavior is configured from raw CLI args in `ServiceCollectionExtensions.AddServices(...)`. `--verbose` raises the minimum level to `Debug`; otherwise the app keeps framework noise low with category filters.
 - Timeout behavior is wired through `TimeoutInterceptor`, which calls `CancelAfter(...)` on the shared `CancellationTokenSource` before command execution starts.
 - Important exit codes used in tests and command flow:

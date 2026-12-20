@@ -100,10 +100,12 @@ internal sealed class PackageWaitContext(IAnsiConsole console, WaitCommandSettin
         return true;
     }
 
-    public void MarkPublished(string id, string version)
+    public void MarkPublished(DesiredNuGetPackage package, string version)
     {
-        _pending.RemoveWhere((p) => p.Id == id);
-        _observed.Add((id, version));
+        // Only remove the specific package that was found, as other versions
+        // of the same package may also have been requested and still be pending.
+        _pending.Remove(package);
+        _observed.Add((package.Id, version));
     }
 
     public bool Process(ICatalogLeafItem item)

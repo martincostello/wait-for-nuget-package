@@ -1,6 +1,7 @@
 ﻿// Copyright (c) Martin Costello, 2024. All rights reserved.
 // Licensed under the Apache 2.0 license. See the LICENSE file in the project root for full license information.
 
+using System.Collections.Concurrent;
 using NuGet.Protocol;
 using NuGet.Protocol.Catalog;
 using NuGet.Protocol.Core.Types;
@@ -8,9 +9,15 @@ using NuGet.Protocol.Core.Types;
 namespace MartinCostello.WaitForNuGetPackage;
 
 internal sealed class NuGetRepository(
-    CatalogProcessor processor,
+    CatalogWatcher catalog,
     TimeProvider timeProvider)
 {
+    internal const string DefaultServiceIndexUrl = "https://api.nuget.org/v3/index.json";
+
+    private const string CatalogResourceType = "Catalog/3.0.0";
+
+    private static readonly TimeSpan IndexPollInterval = TimeSpan.FromSeconds(10);
+
     public async Task WaitForPackagesAsync(
         PackageWaitContext context,
         WaitCommandSettings settings,
@@ -19,30 +26,52 @@ internal sealed class NuGetRepository(
         DateTimeOffset utcNow = timeProvider.GetUtcNow();
         DateTimeOffset publishedSince = utcNow.Add(-(settings.Since ?? TimeSpan.Zero));
 
-        if (await AllPackagesArePublishedAsync(context, settings, publishedSince, cancellationToken))
+        var repository = Repository.Factory.GetCoreV3(settings.ServiceIndexUrl ?? DefaultServiceIndexUrl);
+        var search = await repository.GetResourceAsync<PackageSearchResource>(cancellationToken) ?? throw new InvalidOperationException("The package search resource could not be found.");
+
+        await WaitForPackagesAsync(
+            context,
+            search,
+            async (token) =>
+            {
+                var serviceIndex = await repository.GetResourceAsync<ServiceIndexResourceV3>(token);
+                return serviceIndex?.GetServiceEntryUri(CatalogResourceType)?.AbsoluteUri ?? throw new InvalidOperationException($"The service index does not contain resource '{CatalogResourceType}'.");
+            },
+            publishedSince,
+            cancellationToken);
+    }
+
+    internal async Task WaitForPackagesAsync(
+        PackageWaitContext context,
+        PackageSearchResource search,
+        Func<CancellationToken, Task<string>> getCatalogIndexUrl,
+        DateTimeOffset publishedSince,
+        CancellationToken cancellationToken)
+    {
+        if (await AllPackagesArePublishedAsync(context, search, publishedSince, cancellationToken))
         {
             // All the packages are already published.
             return;
         }
 
-        while (!cancellationToken.IsCancellationRequested && !context.AllPublished)
-        {
-            if (!await processor.ProcessAsync())
-            {
-                break;
-            }
-        }
+        // Any packages already found by the search are indexed by definition,
+        // so only the packages that are observed in the catalog need to be waited for.
+        int alreadyIndexed = context.ObservedPackages.Count;
+
+        var catalogIndexUrl = await getCatalogIndexUrl(cancellationToken);
+
+        await catalog.WaitForPackagesAsync(catalogIndexUrl, context, publishedSince, cancellationToken);
 
         if (context.AllPublished)
         {
             await Parallel.ForEachAsync(
-                context.ObservedPackages,
+                context.ObservedPackages.Skip(alreadyIndexed),
                 cancellationToken,
-                async (package, token) => await WaitForIndexAsync(package.Id, package.Version, settings, token));
+                async (package, token) => await WaitForIndexAsync(search, package.Id, package.Version, token));
         }
     }
 
-    private static async Task<bool> IsPackagePublishedAsync(
+    private static async Task<string?> FindPublishedVersionAsync(
         PackageSearchResource resource,
         string packageId,
         string packageVersion,
@@ -72,7 +101,7 @@ internal sealed class NuGetRepository(
 
                 if (correctVersion && result.IsListed)
                 {
-                    return true;
+                    return result.Identity.Version.ToNormalizedString();
                 }
 
                 // By default only the latest version is returned, so need
@@ -81,66 +110,63 @@ internal sealed class NuGetRepository(
 
                 foreach (var version in versions)
                 {
-                    if (string.Equals(version.Version.ToNormalizedString(), packageVersion, StringComparison.OrdinalIgnoreCase))
+                    var normalized = version.Version.ToNormalizedString();
+
+                    if (string.Equals(normalized, packageVersion, StringComparison.OrdinalIgnoreCase))
                     {
-                        return true;
+                        return normalized;
                     }
                 }
             }
         }
 
-        return false;
+        return null;
     }
 
     private static async Task WaitForIndexAsync(
+        PackageSearchResource resource,
         string packageId,
         string packageVersion,
-        WaitCommandSettings settings,
         CancellationToken cancellationToken)
     {
-        var delay = TimeSpan.FromSeconds(10);
-        var repository = Repository.Factory.GetCoreV3(settings.ServiceIndexUrl!);
-        var resource = await repository.GetResourceAsync<PackageSearchResource>() ?? throw new InvalidOperationException("The package search resource could not be found.");
-
         while (!cancellationToken.IsCancellationRequested)
         {
-            if (await IsPackagePublishedAsync(resource, packageId, packageVersion, null, cancellationToken))
+            if (await FindPublishedVersionAsync(resource, packageId, packageVersion, null, cancellationToken) is not null)
             {
                 break;
             }
 
-            await Task.Delay(delay, cancellationToken);
+            await Task.Delay(IndexPollInterval, cancellationToken);
         }
     }
 
     private static async Task<bool> AllPackagesArePublishedAsync(
         PackageWaitContext context,
-        WaitCommandSettings settings,
+        PackageSearchResource resource,
         DateTimeOffset publishedSince,
         CancellationToken cancellationToken)
     {
-        var repository = Repository.Factory.GetCoreV3(settings.ServiceIndexUrl!);
-        var resource = await repository.GetResourceAsync<PackageSearchResource>() ?? throw new InvalidOperationException("The package search resource could not be found.");
+        var desired = context.DesiredPackages;
+        var published = new ConcurrentBag<(DesiredNuGetPackage Package, string Version)>();
 
-        bool result = true;
+        await Parallel.ForEachAsync(
+            desired,
+            cancellationToken,
+            async (package, token) =>
+            {
+                // Record the version that was actually found so that packages requested
+                // without a specific version are not observed as the "any version" wildcard.
+                if (await FindPublishedVersionAsync(resource, package.Id, package.Version, publishedSince, token) is { } version)
+                {
+                    published.Add((package, version));
+                }
+            });
 
-        foreach (var package in context.DesiredPackages)
+        foreach ((var package, var version) in published)
         {
-            if (await IsPackagePublishedAsync(
-                    resource,
-                    package.Id,
-                    package.Version,
-                    publishedSince,
-                    cancellationToken))
-            {
-                context.MarkPublished(package.Id, package.Version);
-            }
-            else
-            {
-                result = false;
-            }
+            context.MarkPublished(package, version);
         }
 
-        return result;
+        return published.Count == desired.Count;
     }
 }
