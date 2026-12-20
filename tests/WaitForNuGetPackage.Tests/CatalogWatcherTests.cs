@@ -154,6 +154,65 @@ public static class CatalogWatcherTests
     }
 
     [Fact]
+    public static async Task WaitForPackagesAsync_Finds_Package_If_Commit_Spans_A_New_Page_Added_After_The_Index_Was_Read()
+    {
+        // Arrange
+        using var console = new TestConsole();
+        console.Profile.Width = 400;
+
+        var context = await CreateContextAsync(console, "Package.Id@1.2.3", verbose: true);
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+
+        var firstCommit = Since.AddSeconds(1);
+        var secondCommit = Since.AddSeconds(2);
+
+        var client = new FakeCatalogClient();
+        client.Pages[Page0Url] =
+        [
+            Details("First.Commit", "1.0.0", firstCommit),
+        ];
+
+        client.OnPage = () =>
+        {
+            client.OnPage = null;
+
+            // After the index was read, but before the page is read, a second commit fills
+            // the first page and the remaining items for it are written to a new page.
+            client.Pages[Page0Url].Add(Details("Second.Commit", "1.0.0", secondCommit));
+            client.Pages[Page1Url] =
+            [
+                Details("Package.Id", "1.2.3", secondCommit),
+            ];
+        };
+
+        var timeProvider = new ImmediateTimeProvider();
+        timeProvider.OnDelay = () =>
+        {
+            // If the package is not found by the second poll it will never be found
+            if (timeProvider.Delays.Count > 1)
+            {
+                cts.Cancel();
+            }
+        };
+
+        var target = new CatalogWatcher(client, timeProvider);
+
+        // Act
+        await target.WaitForPackagesAsync(IndexUrl, context, Since, cts.Token);
+
+        // Assert
+        context.AllPublished.ShouldBeTrue();
+        context.ObservedPackages.ShouldBe([("Package.Id", "1.2.3")]);
+
+        client.IndexRequests.ShouldBe(2);
+        client.PageRequests.ShouldBe([Page0Url, Page0Url, Page1Url]);
+
+        console.Output.Split("First.Commit").Length.ShouldBe(2, "The package should only be processed once.");
+        console.Output.Split("Second.Commit").Length.ShouldBe(2, "The package should only be processed once.");
+    }
+
+    [Fact]
     public static async Task WaitForPackagesAsync_Returns_If_Cancelled_While_Waiting()
     {
         // Arrange

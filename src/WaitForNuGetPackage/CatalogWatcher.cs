@@ -56,7 +56,11 @@ internal sealed class CatalogWatcher(
 
                 var page = await client.GetPageAsync(pageItem.Url);
 
-                foreach (var leaf in page.GetLeavesInBounds(minCommitTimestamp, DateTimeOffset.MaxValue, excludeRedundantLeaves: false))
+                // The page may have been committed to again since the index was read. Only process the items that
+                // the index knew about so that the cursor is not advanced to a commit that the index did not contain.
+                // Otherwise any items for that commit in a page that was added to the catalog after the index was read
+                // would be skipped by the next poll, as the cursor is an exclusive lower bound for the commit timestamp.
+                foreach (var leaf in page.GetLeavesInBounds(minCommitTimestamp, pageItem.CommitTimestamp, excludeRedundantLeaves: false))
                 {
                     if (leaf.CommitTimestamp > cursor)
                     {
