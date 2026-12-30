@@ -16,10 +16,10 @@
     <PackageVersion Include="NuGet.Protocol.Catalog" Version="5.0.0-main-14320323" />
     <PackageVersion Include="Polly.Extensions" Version="8.9.1" />
     <PackageVersion Include="Shouldly" Version="4.3.0" />
-    <PackageVersion Include="Spectre.Console" Version="0.57.2" />
+    <PackageVersion Include="Spectre.Console" Version="0.58.0" />
     <PackageVersion Include="Spectre.Console.Cli" Version="0.57.2" />
     <PackageVersion Include="Spectre.Console.Cli.Testing" Version="0.57.2" />
-    <PackageVersion Include="Spectre.Console.Testing" Version="0.57.2" />
+    <PackageVersion Include="Spectre.Console.Testing" Version="0.58.0" />
     <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="8.0.2" />
     <PackageVersion Include="System.Text.Json" Version="8.0.6" />
     <PackageVersion Include="xunit.v3.mtp-v2" Version="4.0.4" />
